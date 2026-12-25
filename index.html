@@ -77,7 +77,8 @@ legend{font-weight:600;padding:0;margin-bottom:4px}
 fieldset .check{align-items:flex-start;padding:7px 0;min-height:0}
 fieldset .check input{margin-top:3px}
 .save{margin-top:34px;padding-top:24px;border-top:2px solid var(--ink);display:grid;grid-template-columns:1fr auto;gap:8px 14px;align-items:end}
-.save .note,.save .ok,#prog{grid-column:1/-1}
+.save .note,.save .ok,.save .err,#prog{grid-column:1/-1}
+.save .err{margin:8px 0 0}
 #prog{font-weight:600;margin-top:8px}
 #prog .bar{border-color:var(--ink);max-width:none;margin-top:6px}#prog .bar i{background:var(--act)}
 .ok{margin:8px 0 0;font-weight:600;color:#17563a}
@@ -330,7 +331,8 @@ function safeName(s){
   s=s.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/[^A-Za-z0-9_-]+/g,"_").replace(/_+/g,"_").replace(/^[_-]+|[_-]+$/g,"");
   return s.slice(0,40).replace(/[_-]+$/,"")||"clip";
 }
-function showErr(t){$("err").textContent=t||"";$("err").hidden=!t}
+/* Errors show by the Send button, or under the screen while no file is open. */
+function showErr(t){($("controls").hidden?$("file"):$("prog")).after($("err"));$("err").textContent=t||"";$("err").hidden=!t}
 function busy(t,p){$("prog").hidden=!(t&&sending);$("progtext").textContent=t||"";$("progbar").style.width=Math.round((p||0)*100)+"%";$("busy").hidden=!t;if(t){$("busytext").textContent=t;$("busybar").style.width=Math.round((p||0)*100)+"%"}}
 const paint=()=>new Promise(r=>setTimeout(r,30));
 
