@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio to Flipper Zero WAV</title>
+<meta name="description" content="Trim any audio file and convert it to a WAV that plays cleanly on a Flipper Zero.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23ff9a3c'/%3E%3Cpath d='M2 7h2v2H2zM5 5h2v6H5zM8 3h2v10H8zM11 6h2v4h-2z' fill='%23301600'/%3E%3C/svg%3E">
+<style>
+:root{
+  --shell:#dfe4e8; --panel:#eef1f3; --ink:#18222c; --soft:#4a5966; --line:#b4bfc8;
+  --lcd:#ff9a3c; --pixel:#301600; --act:#0f5c7a; --bad:#9c1c1c;
+  font-family:"Avenir Next","Segoe UI Variable Text","Segoe UI",Ubuntu,system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--shell);color:var(--ink);font-size:16px;line-height:1.5}
+main{max-width:1080px;margin:0 auto;padding:28px 20px 48px}
+h1{font-size:clamp(1.6rem,4.5vw,2.3rem);line-height:1.15;letter-spacing:-.02em;margin:0 0 6px;font-weight:700}
+h2{font-size:1.15rem;margin:0 0 12px;font-weight:650}
+p{margin:0 0 12px;max-width:68ch}
+.lede{color:var(--soft);margin-bottom:20px}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:#fff;border-radius:7px;padding:8px 14px;min-height:42px}
+button:hover:not(:disabled){border-color:var(--ink)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--act);outline-offset:2px}
+.main{background:var(--act);border-color:var(--act);color:#fff;font-weight:600}
+.main:hover:not(:disabled){background:#0a4760}
+input[type=text]{border:1px solid var(--line);background:#fff;border-radius:7px;padding:8px 10px;min-height:42px;width:100%}
+input[aria-invalid=true]{border-color:var(--bad);outline-color:var(--bad)}
+input[type=range]{width:100%;accent-color:var(--act);min-height:28px;margin:0}
+input[type=checkbox],input[type=radio]{accent-color:var(--act);width:18px;height:18px;margin:0;flex:none}
+
+/* the screen */
+.screen{background:var(--lcd);color:var(--pixel);border:10px solid var(--ink);border-radius:16px;position:relative;overflow:hidden}
+.screen.over{border-color:var(--act)}
+#drop{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:12px;min-height:300px;padding:28px clamp(20px,5vw,48px)}
+#drop strong{font-size:clamp(1.3rem,4vw,1.8rem);line-height:1.2}
+#drop button{background:var(--pixel);border-color:var(--pixel);color:#ffe3c6;font-weight:600}
+#drop :focus-visible,#editor :focus-visible{outline-color:var(--pixel)}
+.meta{display:flex;justify-content:space-between;gap:12px;padding:10px 14px 4px;font-weight:600}
+#fname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#clock{font-variant-numeric:tabular-nums;white-space:nowrap}
+#wavebox{position:relative;height:230px;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:text}
+#wave{position:absolute;inset:0;width:100%;height:100%}
+.handle{position:absolute;top:0;bottom:0;width:36px;margin-left:-18px;padding:0;min-height:0;border:0;background:none;border-radius:0;cursor:ew-resize;touch-action:none}
+.handle::before{content:"";position:absolute;left:16px;width:4px;top:0;bottom:0;background:var(--pixel)}
+.handle::after{content:"";position:absolute;width:18px;height:30px;background:var(--pixel);bottom:0}
+#hs::after{left:16px}#he::after{right:16px}
+#mini{display:block;width:100%;height:40px;border-top:3px solid var(--pixel);cursor:grab;touch-action:none}
+#busy{position:absolute;inset:0;background:var(--lcd);display:flex;flex-direction:column;justify-content:center;padding:0 clamp(20px,5vw,48px);gap:12px;font-weight:600;font-size:1.2rem;z-index:3}
+.bar{height:14px;border:3px solid var(--pixel);max-width:420px}
+.bar i{display:block;height:100%;width:0;background:var(--pixel)}
+
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.tools{margin:14px 0 0;justify-content:space-between}
+#play{min-width:104px}
+.pick{display:flex;border:1px solid var(--line);border-radius:7px;background:#fff;overflow:hidden}
+.pick label{position:relative;display:flex;align-items:center;padding:0 14px;min-height:40px;cursor:pointer}
+.pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.pick label:has(input:checked){background:var(--ink);color:#fff}
+.pick label:has(input:focus-visible){outline:3px solid var(--act);outline-offset:-3px}
+.check{display:flex;align-items:center;gap:9px;min-height:42px;cursor:pointer}
+.note{color:var(--soft);font-size:.92rem;margin:6px 0 0}
+.err{color:var(--bad);font-weight:600;margin:14px 0 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:32px 44px;margin-top:32px}
+.times{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.field>label,.field>.lab{display:flex;justify-content:space-between;font-weight:600;margin-bottom:5px;gap:10px}
+.field+.field{margin-top:18px}
+.times .field+.field{margin-top:0}
+.times button{margin-top:8px;width:100%}
+output{font-variant-numeric:tabular-nums;font-weight:400;color:var(--soft)}
+.ends{display:flex;justify-content:space-between;color:var(--soft);font-size:.92rem}
+fieldset{border:0;padding:0;margin:18px 0 0;min-width:0}
+legend{font-weight:600;padding:0;margin-bottom:4px}
+fieldset .check{align-items:flex-start;padding:7px 0;min-height:0}
+fieldset .check input{margin-top:3px}
+.save{margin-top:34px;padding-top:24px;border-top:2px solid var(--ink);display:grid;grid-template-columns:1fr auto;gap:8px 14px;align-items:end}
+.save .note{grid-column:1/-1}
+.name{display:flex;align-items:center;gap:8px}
+.steps{margin-top:40px}
+ol{margin:0 0 12px;padding-left:1.3em;max-width:68ch}li{margin-bottom:6px;padding-left:4px}
+code{font-size:.93em;background:var(--panel);padding:1px 5px;border-radius:4px}
+footer{margin-top:36px;color:var(--soft);font-size:.92rem}
+@media(max-width:760px){
+  main{padding:20px 14px 40px}
+  .grid{grid-template-columns:1fr}
+  .save{grid-template-columns:1fr}
+  .save .main{width:100%}
+  #wavebox{height:180px}
+  .screen{border-width:7px;border-radius:12px}
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>Audio to Flipper Zero WAV</h1>
+  <p class="lede">Trim any song or clip and save it in a form the Flipper can play cleanly. Files stay on your device.</p>
+
+  <div class="screen" id="screen">
+    <div id="drop">
+      <strong>Drop an audio file here</strong>
+      <span>MP3, M4A, WAV, FLAC, OGG and anything else your browser can play.</span>
+      <button type="button" id="choose">Choose a file</button>
+    </div>
+    <div id="editor" hidden>
+      <div class="meta"><span id="fname"></span><span id="clock"></span></div>
+      <div id="wavebox">
+        <canvas id="wave" role="img" aria-label="Waveform. The dark section is what will be saved."></canvas>
+        <button type="button" class="handle" id="hs" role="slider" aria-label="Start of clip"></button>
+        <button type="button" class="handle" id="he" role="slider" aria-label="End of clip"></button>
+      </div>
+      <canvas id="mini" aria-hidden="true"></canvas>
+    </div>
+    <div id="busy" role="status" hidden><span id="busytext"></span><div class="bar"><i id="busybar"></i></div></div>
+  </div>
+  <input type="file" id="file" hidden accept="audio/*,video/mp4,video/webm,.mp3,.m4a,.aac,.wav,.flac,.ogg,.oga,.opus,.aif,.aiff,.webm,.mp4,.m4b">
+  <p class="err" id="err" role="alert" hidden></p>
+
+  <div id="controls" hidden>
+    <div class="row tools">
+      <div class="row">
+        <button type="button" class="main" id="play">Play clip</button>
+        <div class="pick" role="radiogroup" aria-label="Which version to play">
+          <label><input type="radio" name="src" value="flip" checked>Flipper version</label>
+          <label><input type="radio" name="src" value="orig">Original</label>
+        </div>
+        <label class="check"><input type="checkbox" id="loop">Loop</label>
+      </div>
+      <div class="row">
+        <button type="button" id="zo" aria-label="Zoom out">−</button>
+        <button type="button" id="zi" aria-label="Zoom in">+</button>
+        <button type="button" id="zs">Zoom to clip</button>
+        <button type="button" id="zf">Show all</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <section>
+        <h2>Trim</h2>
+        <div class="times">
+          <div class="field"><label for="ts">Start</label><input type="text" id="ts" inputmode="text" autocomplete="off"><button type="button" id="sh">Start at playhead</button></div>
+          <div class="field"><label for="te">End</label><input type="text" id="te" inputmode="text" autocomplete="off"><button type="button" id="eh">End at playhead</button></div>
+        </div>
+        <p class="note">Drag the two bars, or type a time like 1:23.5. Click the waveform to move the playhead.</p>
+        <div class="field" style="margin-top:18px"><label for="fade">Fade in and out <output id="fadev"></output></label><input type="range" id="fade" min="0" max="3000" step="10" value="20"></div>
+        <div class="row" style="margin-top:14px"><button type="button" id="reset">Use the whole file</button><button type="button" id="other">Open another file</button></div>
+      </section>
+      <section>
+        <h2>Sound</h2>
+        <label class="check"><input type="checkbox" id="tune" checked>Tune for the Flipper's speaker</label>
+        <div id="tuning">
+          <div class="field" style="margin-top:8px"><label for="loud">Volume</label><input type="range" id="loud" min="0" max="100" value="45"><div class="ends"><span>Cleaner</span><span>Louder</span></div></div>
+          <div class="field"><label for="hp">Cut bass below <output id="hpv"></output></label><input type="range" id="hp" min="80" max="900" step="10" value="300"></div>
+        </div>
+        <fieldset><legend>Flipper volume</legend>
+          <label class="check"><input type="radio" name="mode" value="max" checked><span>Leave it at max, where WAV Player starts</span></label>
+          <label class="check"><input type="radio" name="mode" value="std"><span>I'll turn it down to about a tenth, or play this on another device</span></label>
+        </fieldset>
+      </section>
+    </div>
+
+    <div class="save">
+      <div class="field"><label for="name">File name <output id="size"></output></label><div class="name"><input type="text" id="name" autocomplete="off" spellcheck="false" maxlength="40"><span>.wav</span></div></div>
+      <button type="button" class="main" id="save">Download WAV</button>
+      <p class="note" id="quiet">This file sounds very quiet on a computer. WAV Player boosts everything 10 times, so the file is made quiet to come out right on the Flipper. Preview it here instead.</p>
+    </div>
+  </div>
+
+  <section class="steps">
+    <h2>Get it onto your Flipper</h2>
+    <ol>
+      <li>Connect the Flipper, open qFlipper, and copy the WAV into the <code>wav_player</code> folder on the SD card.</li>
+      <li>Close qFlipper and unplug the cable.</li>
+      <li>On the Flipper, open Apps, then Media, then <strong>WAV Player</strong>, and pick the file. It repeats until you press Back.</li>
+    </ol>
+    <p><strong>Seeing "out of memory"?</strong> You're probably in Music Player, which is a different app that only plays ringtone notes. Install WAV Player from the Flipper mobile app.</p>
+    <p class="note">The Flipper's buzzer has almost no bass, so it will sound thinner than the preview.</p>
+  </section>
+  <footer>Unofficial tool, not affiliated with Flipper Devices.</footer>
+</main>
+
+<script>
+"use strict";
+/* ---------- audio processing, runs in a worker ---------- */
+function workerMain(){
+  const SR=48000;
+  const say=(p,t)=>postMessage({p,t});
+  function biquad(x,b0,b1,b2,a1,a2){
+    let x1=0,x2=0,y1=0,y2=0;
+    for(let i=0;i<x.length;i++){
+      const v=x[i],y=b0*v+b1*x1+b2*x2-a1*y1-a2*y2;
+      x2=x1;x1=v;y2=y1;y1=Math.abs(y)<1e-20?0:y;x[i]=y;
+    }
+  }
+  function highpass(x,f){
+    const w=2*Math.PI*f/SR,c=Math.cos(w),al=Math.sin(w)*Math.SQRT1_2,a0=1+al;
+    biquad(x,(1+c)/2/a0,-(1+c)/a0,(1+c)/2/a0,-2*c/a0,(1-al)/a0);
+  }
+  /* Integrated loudness, ITU-R BS.1770 (48 kHz coefficients) with both gates. */
+  function loudness(x){
+    const step=4800,n=Math.max(1,Math.ceil(x.length/step)),e=new Float64Array(n);
+    let a1=0,a2=0,b1=0,b2=0,c1=0,c2=0,d1=0,d2=0;
+    for(let i=0;i<x.length;i++){
+      const v=x[i];
+      const y=1.53512485958697*v-2.69169618940638*a1+1.19839281085285*a2+1.69065929318241*b1-.73248077421585*b2;
+      a2=a1;a1=v;b2=b1;b1=y;
+      const z=y-2*c1+c2+1.99004745483398*d1-.99007225036621*d2;
+      c2=c1;c1=y;d2=d1;d1=z;
+      e[(i/step)|0]+=z*z;
+    }
+    const bl=[];
+    if(n<4){let s=0;for(const q of e)s+=q;bl.push(s/x.length)}
+    else for(let i=0;i+4<=n;i++)bl.push((e[i]+e[i+1]+e[i+2]+e[i+3])/(4*step));
+    const db=q=>-.691+10*Math.log10(q||1e-20),mean=a=>a.reduce((s,q)=>s+q,0)/a.length;
+    let k=bl.filter(q=>db(q)>-70);if(!k.length)return null;
+    const rel=db(mean(k))-10;k=k.filter(q=>db(q)>rel);
+    return db(mean(k));
+  }
+  const scale=(x,g)=>{for(let i=0;i<x.length;i++)x[i]*=g};
+  const peak=x=>{let p=0;for(let i=0;i<x.length;i++){const a=Math.abs(x[i]);if(a>p)p=a}return p};
+  function compress(x,thr,ratio){
+    const at=Math.exp(-1/(SR*.012)),re=Math.exp(-1/(SR*.18)),k=1/ratio-1,N=16;
+    let env=0,g=1,gt=1,dg=0;
+    for(let i=0;i<x.length;i++){
+      const a=Math.abs(x[i]);env=a>env?a+(env-a)*at:a+(env-a)*re;
+      if(i%N===0){g=gt;gt=env>thr?Math.pow(env/thr,k):1;dg=(gt-g)/N}
+      g+=dg;x[i]*=g;
+    }
+  }
+  /* Peak limiter that looks both ways, so it adds no delay. */
+  function limit(x,ceil){
+    if(peak(x)<=ceil)return;
+    const n=x.length,L=192,W=2*L+1,m=new Float32Array(n),q=new Int32Array(W+1),need=i=>{const a=Math.abs(x[i]);return a>ceil?ceil/a:1};
+    const qv=new Float32Array(W+1),C=W+1;let h=0,t=0;
+    for(let i=0;i<n+L;i++){
+      if(i<n){const v=need(i);while(t>h&&qv[(t-1)%C]>=v)t--;q[t%C]=i;qv[t%C]=v;t++}
+      const c=i-L;if(c>=0){while(q[h%C]<c-L)h++;m[c]=qv[h%C]}
+    }
+    const r=1-Math.exp(-1/(SR*.08));let g=1;
+    for(let i=0;i<n;i++){const u=g+(1-g)*r;g=m[i]<u?m[i]:u;m[i]=g}
+    let s=0;const at=i=>i<0?m[0]:i>=n?m[n-1]:m[i];
+    for(let i=-L;i<=L;i++)s+=at(i);
+    for(let i=0;i<n;i++){x[i]=Math.max(-ceil,Math.min(ceil,x[i]*s/W));s+=at(i+L+1)-at(i-L)}
+  }
+  /* What WAV Player does to each 8-bit value at its default volume of 10. */
+  const player=c=>Math.trunc(Math.min(255,Math.max(0,Math.tanh((c-127)/127*10)*127+127)));
+  /* Pick the value whose result inside WAV Player is closest to the target,
+     and push the leftover rounding error up in pitch where it is harder to hear. */
+  function forPlayer(x,out){
+    const lv=[],code=[];
+    const order=[...Array(256).keys()].sort((a,b)=>Math.abs(a-127)-Math.abs(b-127)),seen=new Map();
+    for(const c of order){const p=player(c);if(!seen.has(p))seen.set(p,c)}
+    for(const [p,c] of [...seen].sort((a,b)=>a[0]-b[0])){lv.push((p-127)/127);code.push(c)}
+    const n=lv.length,mid=lv.slice(1).map((v,i)=>(v+lv[i])/2),S=2048,lut=new Uint8Array(S);
+    for(let i=0,j=0;i<S;i++){const w=-1.5+3*i/S;while(j<n-1&&mid[j]<w)j++;lut[i]=j}
+    let e1=0,e2=0;
+    for(let i=0;i<x.length;i++){
+      if(Math.abs(x[i])<1e-5){out[i]=127;e1=e2=0;continue}
+      const w=x[i]-1.6*e1+.8*e2;
+      let j=lut[Math.max(0,Math.min(S-1,((w+1.5)/3*S)|0))];
+      while(j<n-1&&mid[j]<w)j++;while(j>0&&mid[j-1]>=w)j--;
+      let e=lv[j]-w;e=e>.2?.2:e<-.2?-.2:e;e2=e1;e1=e;out[i]=code[j];
+    }
+  }
+  function plain(x,out){
+    for(let i=0;i<x.length;i++)out[i]=Math.abs(x[i])<1e-5?128:Math.max(0,Math.min(255,Math.round(x[i]*127+128+(Math.random()-Math.random())*.5)));
+  }
+  onmessage=ev=>{
+    try{
+      const {x,o}=ev.data,n=x.length;
+      say(.05,"Trimming");
+      const f=Math.min(Math.round(o.fade*SR/1000),n>>1);
+      for(let i=0;i<f;i++){const g=.5-.5*Math.cos(Math.PI*i/f);x[i]*=g;x[n-1-i]*=g}
+      const top=.9;
+      if(o.tune){
+        say(.1,"Cutting bass");highpass(x,o.hp);
+        const l0=loudness(x);
+        if(l0!==null){
+          say(.3,"Evening out the volume");
+          const k=o.loud/100;
+          scale(x,Math.pow(10,(-20-l0)/20));
+          compress(x,.14,1.4+3*k);
+          say(.5,"Setting the volume");
+          const l1=loudness(x),target=-22+13*k;
+          scale(x,Math.pow(10,(target-(l1===null?target:l1))/20));
+          limit(x,top);
+        }
+      }else{const p=peak(x);if(p>top)scale(x,top/p)}
+      say(.75,"Converting to 8-bit");
+      /* WAV Player fills the end of its last 4096-sample block with a loud click.
+         Padding with silence leaves it almost nothing to fill. */
+      const total=Math.ceil((n+2)/4096)*4096-2;
+      const max=o.mode==="max",buf=new ArrayBuffer(44+total),d=new DataView(buf),u=new Uint8Array(buf);
+      const str=(p,s)=>{for(let i=0;i<s.length;i++)u[p+i]=s.charCodeAt(i)};
+      str(0,"RIFF");d.setUint32(4,36+total,true);str(8,"WAVEfmt ");d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,1,true);
+      d.setUint32(24,SR,true);d.setUint32(28,SR,true);d.setUint16(32,1,true);d.setUint16(34,8,true);str(36,"data");d.setUint32(40,total,true);
+      const pcm=u.subarray(44);pcm.fill(max?127:128);
+      (max?forPlayer:plain)(x,pcm);
+      say(.95,"Preparing the preview");
+      const map=new Float32Array(256);for(let c=0;c<256;c++)map[c]=max?(player(c)-127)/127:(c-128)/128;
+      for(let i=0;i<n;i++)x[i]=map[pcm[i]];
+      postMessage({wav:buf,sim:x},[buf,x.buffer]);
+    }catch(e){postMessage({err:String(e&&e.message||e)})}
+  };
+}
+
+/* ---------- page ---------- */
+const $=i=>document.getElementById(i),SR=48000,MIN=.02;
+const S={x:null,dur:0,a:0,b:0,v0:0,v1:0,head:0,peaks:null,file:""};
+let actx=null,node=null,playInfo=null,made=null,job=0;
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+function fmt(t,d=3){t=Math.max(0,t);const k=10**d,r=Math.round(t*k),m=Math.floor(r/(60*k)),s=(r-m*60*k)/k;return m+":"+s.toFixed(d).padStart(d?3+d:2,"0")}
+function parseTime(s){
+  s=s.trim().replace(",",".");
+  if(!/^(\d+:){0,2}\d*\.?\d*$/.test(s)||!/\d/.test(s))return null;
+  return s.split(":").reduce((t,p)=>t*60+(+p||0),0);
+}
+function safeName(s){
+  s=s.replace(/\.[a-z0-9]{1,5}$/i,"").replace(/[\u2018\u2019'`´]/g,"").replace(/ß/g,"ss").replace(/ø/g,"o").replace(/Ø/g,"O").replace(/ł/g,"l").replace(/Ł/g,"L").replace(/[æÆ]/g,"ae");
+  s=s.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/[^A-Za-z0-9_-]+/g,"_").replace(/_+/g,"_").replace(/^[_-]+|[_-]+$/g,"");
+  return s.slice(0,40).replace(/[_-]+$/,"")||"clip";
+}
+function showErr(t){$("err").textContent=t||"";$("err").hidden=!t}
+function busy(t,p){$("busy").hidden=!t;if(t){$("busytext").textContent=t;$("busybar").style.width=Math.round((p||0)*100)+"%"}}
+const paint=()=>new Promise(r=>setTimeout(r,30));
+
+/* ----- loading ----- */
+async function load(file){
+  if(!file)return;
+  stop();showErr("");busy("Reading "+file.name,.2);$("drop").hidden=true;const id=++job;
+  try{
+    const buf=await file.arrayBuffer();if(id!==job)return;
+    if(!buf.byteLength)throw{msg:"That file is empty."};
+    if(locked(new Uint8Array(buf)))throw{msg:LOCKED};
+    busy("Decoding "+file.name,.5);await paint();
+    const Off=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+    let ab;try{const oc=new Off(1,1,SR);ab=await new Promise((ok,no)=>{const p=oc.decodeAudioData(buf,ok,no);if(p&&p.then)p.then(ok,no)})}
+    catch(e){throw{msg:why(file.name)}}
+    if(id!==job)return;
+    if(!ab||!ab.length)throw{msg:"There's no audio in that file."};
+    busy("Drawing the waveform",.85);await paint();
+    let x;const c=ab.numberOfChannels;
+    if(c===1)x=new Float32Array(ab.getChannelData(0));
+    else{x=new Float32Array(ab.length);const use=c>=6?[0,1,2]:[...Array(Math.min(c,4)).keys()];for(const k of use){const d=ab.getChannelData(k);for(let i=0;i<x.length;i++)x[i]+=d[i]/use.length}}
+    S.x=x;S.dur=x.length/SR;S.a=0;S.b=S.dur;S.v0=0;S.v1=S.dur;S.head=0;S.file=file.name;S.peaks=pyramid(x);made=null;
+    $("fname").textContent=file.name;$("name").value=safeName(file.name);
+    $("editor").hidden=false;$("controls").hidden=false;busy();refresh();
+  }catch(e){
+    if(id!==job)return;
+    busy();if(!S.x)$("drop").hidden=false;
+    showErr(e.msg||"This file couldn't be opened. It may be too large for this browser: try a shorter one.");
+  }
+}
+const LOCKED="This file is copy-protected, so it can't be converted. Use a version without copy protection.";
+/* MP4-family files name their audio format just after "stsd"; these names mean it's encrypted. */
+function locked(u){
+  if(String.fromCharCode(...u.subarray(4,8))!=="ftyp")return false;
+  for(let i=8;(i=u.indexOf(115,i))>=0&&i<u.length-20;i++)
+    if(u[i+1]===116&&u[i+2]===115&&u[i+3]===100&&["drms","enca","aavd"].includes(String.fromCharCode(...u.subarray(i+16,i+20))))return true;
+  return false;
+}
+function why(n){
+  const ext=(n.match(/\.([a-z0-9]+)$/i)||[])[1]?.toLowerCase();
+  if(ext==="m4p"||ext==="aax"||ext==="aa")return LOCKED;
+  if(["m4a","mp4","aac","m4b"].includes(ext))return "This browser can't open that ."+ext+" file. Try Safari or Chrome. If it's an Apple Music download, it's copy-protected and can't be converted.";
+  if(["wma","aif","aiff","flac","ogg","oga","opus","alac"].includes(ext))return "This browser can't open ."+ext+" files. Try another browser, or convert it to MP3 first.";
+  return "This file couldn't be read as audio. It may be damaged or not an audio file.";
+}
+/* min/max per 64 samples, then halved repeatedly, so drawing is quick at any zoom */
+function pyramid(x){
+  let n=Math.ceil(x.length/64),lo=new Float32Array(n),hi=new Float32Array(n),top=0;
+  for(let i=0;i<n;i++){let a=0,b=0;for(let j=i*64,e=Math.min(x.length,j+64);j<e;j++){const v=x[j];if(v<a)a=v;if(v>b)b=v}lo[i]=a;hi[i]=b;top=Math.max(top,b,-a)}
+  const L=[{s:64,lo,hi}];
+  while(n>512){const p=L[L.length-1],m=Math.ceil(n/2);lo=new Float32Array(m);hi=new Float32Array(m);
+    for(let i=0;i<m;i++){const k=i*2,k2=Math.min(k+1,n-1);lo[i]=Math.min(p.lo[k],p.lo[k2]);hi[i]=Math.max(p.hi[k],p.hi[k2])}L.push({s:p.s*2,lo,hi});n=m}
+  return {L,top:top||1};
+}
+function range(t0,t1){
+  const i0=t0*SR,i1=Math.max(i0+1,t1*SR),w=i1-i0;let a=0,b=0;
+  if(w<128){for(let i=Math.floor(i0),e=Math.min(S.x.length,Math.ceil(i1));i<e;i++){const v=S.x[i];if(v<a)a=v;if(v>b)b=v}return[a,b]}
+  let l=S.peaks.L[0];for(const q of S.peaks.L)if(q.s<=w/2)l=q;
+  for(let i=Math.floor(i0/l.s),e=Math.min(l.lo.length,Math.ceil(i1/l.s));i<e;i++){if(l.lo[i]<a)a=l.lo[i];if(l.hi[i]>b)b=l.hi[i]}
+  return[a,b];
+}
+
+/* ----- drawing ----- */
+function fit(c){const d=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d)}const g=c.getContext("2d");g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);g.fillStyle="#301600";return[g,w,h]}
+function bars(g,w,h,t0,t1,cell){
+  const mid=Math.round(h/2),px=cell-1,rows=Math.floor((h/2-6)/cell),k=rows/S.peaks.top;
+  for(let i=0,X=0;X<w;i++,X+=cell){
+    const a=t0+(t1-t0)*X/w,b=t0+(t1-t0)*(X+cell)/w;if(a>=S.dur||b<=0)continue;
+    const [lo,hi]=range(Math.max(0,a),Math.min(S.dur,b)),up=Math.round(hi*k),dn=Math.round(-lo*k),c=(a+b)/2,inside=c>=S.a&&c<=S.b;
+    for(let r=-dn;r<=up;r++)if(inside||((r+i)&1)===0&&(i&1)===0)g.fillRect(X,mid-r*cell,px,px);
+  }
+}
+function draw(){
+  if(!S.x||$("editor").hidden)return;
+  let [g,w,h]=fit($("wave"));bars(g,w,h,S.v0,S.v1,4);
+  const at=t=>(t-S.v0)/(S.v1-S.v0)*w,p=at(S.head);
+  if(p>=0&&p<=w){g.fillStyle="#fff3e4";g.fillRect(p-2.5,0,5,h);g.fillStyle="#301600";g.fillRect(p-1,0,2,h)}
+  for(const [id,t] of [["hs",S.a],["he",S.b]]){const q=at(t),el=$(id);el.style.left=clamp(q,0,w)+"px";el.style.visibility=q<-1||q>w+1?"hidden":"visible"}
+  [g,w,h]=fit($("mini"));bars(g,w,h,0,S.dur,3);
+  g.lineWidth=3;g.strokeStyle="#301600";const m0=S.v0/S.dur*w,m1=S.v1/S.dur*w;
+  if(S.v1-S.v0<S.dur*.999){g.fillStyle="rgba(255,154,60,.6)";g.fillRect(0,0,m0,h);g.fillRect(m1,0,w-m1,h);g.strokeRect(m0+1.5,1.5,Math.max(4,m1-m0-3),h-3)}
+}
+function refresh(){
+  $("clock").textContent=fmt(S.b-S.a,1)+" of "+fmt(S.dur,1);
+  for(const [id,t] of [["ts",S.a],["te",S.b]])if(document.activeElement!==$(id)){$(id).value=fmt(t);$(id).removeAttribute("aria-invalid")}
+  for(const [id,t,a,b] of [["hs",S.a,0,S.b],["he",S.b,S.a,S.dur]]){const e=$(id);e.setAttribute("aria-valuemin",a.toFixed(3));e.setAttribute("aria-valuemax",b.toFixed(3));e.setAttribute("aria-valuenow",t.toFixed(3));e.setAttribute("aria-valuetext",fmt(t))}
+  const f=+$("fade").value;$("fadev").textContent=f?(f<1000?f+" ms":(f/1000).toFixed(2)+" s"):"off";
+  $("hpv").textContent=$("hp").value+" Hz";$("tuning").hidden=!$("tune").checked;
+  $("quiet").hidden=mode()!=="max";
+  const n=count(),by=44+Math.ceil((n+2)/4096)*4096-2;$("size").textContent=by<1e6?Math.round(by/1e3)+" KB":(by/1e6).toFixed(1)+" MB";
+  draw();
+}
+const mode=()=>document.querySelector("[name=mode]:checked").value;
+const count=()=>Math.round(S.b*SR)-Math.round(S.a*SR);
+
+/* ----- trimming and zoom ----- */
+const minLen=()=>Math.min(MIN,S.dur);
+function setA(t){S.a=clamp(t,0,S.b-minLen());S.head=S.a;stop();refresh()}
+function setB(t){S.b=clamp(t,S.a+minLen(),S.dur);if(S.head>S.b)S.head=S.a;stop();refresh()}
+function view(a,b){const w=clamp(b-a,Math.min(.02,S.dur),S.dur);a=clamp(a,0,S.dur-w);S.v0=a;S.v1=a+w;draw()}
+function zoom(k,c){const w=S.v1-S.v0;c=c??(S.head>=S.v0&&S.head<=S.v1?S.head:(S.v0+S.v1)/2);const r=(c-S.v0)/w;view(c-w*k*r,c+w*k*(1-r))}
+const tAt=e=>{const r=$("wavebox").getBoundingClientRect();return S.v0+(e.clientX-r.left)/r.width*(S.v1-S.v0)};
+for(const [id,set,get] of [["hs",setA,()=>S.a],["he",setB,()=>S.b]]){
+  const el=$(id);let off=null;
+  el.onpointerdown=e=>{e.stopPropagation();e.preventDefault();el.focus({preventScroll:true});el.setPointerCapture(e.pointerId);off=get()-tAt(e)};
+  el.onpointermove=e=>{if(off!==null)set(clamp(tAt(e)+off,S.v0,S.v1))};
+  el.onpointerup=el.onpointercancel=()=>{off=null};
+  el.onkeydown=e=>{const d={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[e.key],st=e.shiftKey?1:e.altKey?.001:.01;
+    if(d){e.preventDefault();set(get()+d*st)}else if(e.key==="Home"){e.preventDefault();set(0)}else if(e.key==="End"){e.preventDefault();set(S.dur)}else return;
+    const t=get();if(t<S.v0||t>S.v1)view(t-(S.v1-S.v0)/2,t+(S.v1-S.v0)/2)};
+}
+$("wavebox").onclick=e=>{if(e.target.classList.contains("handle"))return;const was=!!node;stop();S.head=clamp(tAt(e),0,S.dur);refresh();if(was&&S.head>=S.a&&S.head<S.b)play()};
+$("wavebox").addEventListener("wheel",e=>{if(e.ctrlKey||e.metaKey){e.preventDefault();zoom(Math.exp(clamp(e.deltaY,-50,50)*.01),tAt(e))}else if(Math.abs(e.deltaX)>Math.abs(e.deltaY)){e.preventDefault();const d=e.deltaX/$("wavebox").clientWidth*(S.v1-S.v0);view(S.v0+d,S.v1+d)}},{passive:false});
+{const m=$("mini");let on=false;const go=e=>{const r=m.getBoundingClientRect(),c=(e.clientX-r.left)/r.width*S.dur,w=S.v1-S.v0;view(c-w/2,c+w/2)};
+ m.onpointerdown=e=>{on=true;m.setPointerCapture(e.pointerId);go(e)};m.onpointermove=e=>{if(on)go(e)};m.onpointerup=m.onpointercancel=()=>{on=false}}
+$("zi").onclick=()=>zoom(.5);$("zo").onclick=()=>zoom(2);$("zf").onclick=()=>view(0,S.dur);
+$("zs").onclick=()=>{const p=(S.b-S.a)*.05;view(S.a-p,S.b+p)};
+for(const [id,set] of [["ts",setA],["te",setB]]){
+  const el=$(id);el.onchange=()=>{const t=parseTime(el.value);if(t===null){el.setAttribute("aria-invalid","true");showErr("Type a time like 1:23.5 or 83.5.");return}
+    showErr("");el.removeAttribute("aria-invalid");set(t);el.value=fmt(id==="ts"?S.a:S.b)};
+  el.onkeydown=e=>{if(e.key==="Enter")el.blur()};
+}
+$("sh").onclick=()=>setA(S.head);$("eh").onclick=()=>{const h=S.head;setB(h)};
+$("reset").onclick=()=>{stop();S.a=0;S.b=S.dur;S.head=0;view(0,S.dur);refresh()};
+for(const id of ["fade","hp","loud","tune"])$(id).oninput=()=>{stop();refresh()};
+document.querySelectorAll("[name=mode],[name=src]").forEach(r=>r.onchange=()=>{const was=!!node&&r.name==="src",h=S.head;stop();refresh();if(was){S.head=h;play()}});
+
+/* ----- converting ----- */
+const opts=()=>({fade:+$("fade").value,tune:$("tune").checked,hp:+$("hp").value,loud:+$("loud").value,mode:mode()});
+let wurl=null,running=null;
+function render(){
+  const o=opts(),i0=Math.round(S.a*SR),i1=i0+count(),key=JSON.stringify([i0,i1,o,S.file,S.x.length]);
+  if(made&&made.key===key)return Promise.resolve(made);
+  if(running&&running.key===key)return running.p;
+  if(running)running.kill();
+  made=null;busy("Converting",.02);
+  wurl=wurl||URL.createObjectURL(new Blob(["("+workerMain+")()"],{type:"text/javascript"}));
+  const w=new Worker(wurl),r={key};
+  r.p=new Promise((ok,no)=>{
+    const end=()=>{w.terminate();if(running===r){running=null;busy()}};
+    r.kill=()=>{w.terminate();no({cancel:true})};
+    w.onmessage=e=>{const m=e.data;if(m.t)busy(m.t,m.p);else{end();if(m.err)no(m);else{made={key,wav:m.wav,sim:m.sim};ok(made)}}};
+    w.onerror=()=>{end();no({})};
+    const x=S.x.slice(i0,i1);w.postMessage({x,o},[x.buffer]);
+  });
+  running=r;return r.p;
+}
+const failed=e=>{if(!e||!e.cancel)showErr("The conversion failed, probably because the clip is too long for this browser's memory. Try a shorter clip.")};
+
+/* ----- playing ----- */
+let token=0;
+async function play(){
+  showErr("");const my=++token;
+  actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume();
+  const src=document.querySelector("[name=src]:checked").value;
+  if(S.head<S.a||S.head>=S.b-.01)S.head=S.a;
+  try{
+    let data;if(src==="flip")data=(await render()).sim;else{const i=Math.round(S.a*SR);data=S.x.subarray(i,i+count())}
+    if(my!==token)return;
+    const b=actx.createBuffer(1,data.length,SR);b.getChannelData(0).set(data);
+    node=actx.createBufferSource();node.buffer=b;node.loop=$("loop").checked;node.connect(actx.destination);
+    const off=S.head-S.a,len=data.length/SR,me=node;node.start(0,off);
+    playInfo={t:actx.currentTime,off,len};
+    node.onended=()=>{if(node===me){stop();S.head=S.a;draw()}};
+    $("play").textContent="Pause";tick();
+  }catch(e){failed(e)}
+}
+function stop(){token++;if(node){pos();const n=node;node=null;n.onended=null;try{n.stop()}catch(e){}n.disconnect()}$("play").textContent="Play clip"}
+function pos(){if(!node)return;let t=actx.currentTime-playInfo.t+playInfo.off;t=node.loop?t%playInfo.len:Math.min(t,playInfo.len);S.head=S.a+t}
+function tick(){if(!node)return;pos();const w=S.v1-S.v0;if(w<S.dur*.999&&(S.head>S.v1||S.head<S.v0))view(S.head,S.head+w);else draw();requestAnimationFrame(tick)}
+$("play").onclick=()=>node?(stop(),draw()):play();
+$("loop").onchange=()=>{if(node){const h=(pos(),S.head);stop();S.head=h;play()}};
+document.addEventListener("keydown",e=>{if(e.key===" "&&S.x&&!e.target.closest("button,input,select,a")){e.preventDefault();$("play").click()}});
+
+/* ----- saving ----- */
+$("save").onclick=async()=>{
+  showErr("");
+  try{
+    const m=await render(),name=safeName($("name").value+".x");$("name").value=name;
+    const u=URL.createObjectURL(new Blob([m.wav],{type:"audio/wav"})),a=document.createElement("a");
+    a.href=u;a.download=name+".wav";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
+  }catch(e){failed(e)}
+};
+
+/* ----- choosing files ----- */
+$("choose").onclick=()=>$("file").click();
+$("file").onchange=e=>{load(e.target.files[0]);e.target.value=""};
+$("other").onclick=()=>$("file").click();
+addEventListener("dragover",e=>{e.preventDefault();$("screen").classList.add("over")});
+addEventListener("dragleave",e=>{if(!e.relatedTarget)$("screen").classList.remove("over")});
+addEventListener("drop",e=>{e.preventDefault();$("screen").classList.remove("over");load(e.dataTransfer.files[0])});
+new ResizeObserver(draw).observe($("screen"));
+</script>
+</body>
+</html>
