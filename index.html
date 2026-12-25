@@ -76,6 +76,9 @@ fieldset{border:0;padding:0;margin:18px 0 0;min-width:0}
 legend{font-weight:600;padding:0;margin-bottom:4px}
 fieldset .check{align-items:flex-start;padding:7px 0;min-height:0}
 fieldset .check input{margin-top:3px}
+.wide{grid-column:1/-1}
+.fx{display:grid;grid-template-columns:1fr 1fr;gap:18px 44px;margin:18px 0 10px}
+.fx .field+.field{margin-top:0}
 .save{margin-top:34px;padding-top:24px;border-top:2px solid var(--ink);display:grid;grid-template-columns:1fr auto;gap:8px 14px;align-items:end}
 .save .note,.save .ok,.save .err,#prog{grid-column:1/-1}
 .save .err{margin:8px 0 0}
@@ -90,7 +93,7 @@ code{font-size:.93em;background:var(--panel);padding:1px 5px;border-radius:4px}
 footer{margin-top:36px;color:var(--soft);font-size:.92rem}
 @media(max-width:760px){
   main{padding:20px 14px 40px}
-  .grid{grid-template-columns:1fr}
+  .grid,.fx{grid-template-columns:1fr}
   .save{grid-template-columns:1fr}
   .save .row button{flex:1}
   #wavebox{height:180px}
@@ -163,6 +166,22 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
           <label class="check"><input type="radio" name="mode" value="max" checked><span>Leave it at max, where WAV Player starts</span></label>
           <label class="check"><input type="radio" name="mode" value="std"><span>I'll turn it down to about a tenth, or play this on another device</span></label>
         </fieldset>
+      </section>
+      <section class="wide">
+        <h2>Effects</h2>
+        <div class="row">
+          <button type="button" id="fxslow">Slowed + reverb</button>
+          <button type="button" id="fxfast">Sped up</button>
+          <button type="button" id="fxnone">No effects</button>
+        </div>
+        <div class="fx">
+          <div class="field"><label for="speed">Speed <output id="speedv"></output></label><input type="range" id="speed" min="0.5" max="2" step="0.01" value="1"><div class="ends"><span>Slower</span><span>Faster</span></div></div>
+          <div class="field"><label for="pitch">Pitch <output id="pitchv"></output></label><input type="range" id="pitch" min="-12" max="12" step="1" value="0"><div class="ends"><span>Lower</span><span>Higher</span></div></div>
+          <div class="field"><label for="rev">Reverb <output id="revv"></output></label><input type="range" id="rev" min="0" max="100" step="1" value="0"></div>
+          <div class="field"><label for="revlen">Reverb length <output id="revlenv"></output></label><input type="range" id="revlen" min="0.5" max="6" step="0.1" value="2.5"></div>
+        </div>
+        <label class="check"><input type="checkbox" id="link" checked>Speed also changes pitch, like a record</label>
+        <p class="note">Effects are in the Flipper version. Original always plays the untouched file.</p>
       </section>
     </div>
 
@@ -253,6 +272,89 @@ function workerMain(){
     for(let i=-L;i<=L;i++)s+=at(i);
     for(let i=0;i<n;i++){x[i]=Math.max(-ceil,Math.min(ceil,x[i]*s/W));s+=at(i+L+1)-at(i-L)}
   }
+  /* In-place FFT; the length must be a power of two. Swap re and im to run it backwards. */
+  const twiddles=new Map();
+  function fft(re,im){
+    const n=re.length;let tw=twiddles.get(n);
+    if(!tw){tw=[new Float64Array(n/2),new Float64Array(n/2)];for(let i=0;i<n/2;i++){tw[0][i]=Math.cos(2*Math.PI*i/n);tw[1][i]=-Math.sin(2*Math.PI*i/n)}twiddles.set(n,tw)}
+    const [c,s]=tw;
+    for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+    for(let h=1;h<n;h*=2)for(let i=0,st=n/2/h;i<n;i+=2*h)for(let j=i,k=0;j<i+h;j++,k+=st){
+      const l=j+h,a=re[l]*c[k]-im[l]*s[k],b=re[l]*s[k]+im[l]*c[k];
+      re[l]=re[j]-a;im[l]=im[j]-b;re[j]+=a;im[j]+=b;
+    }
+  }
+  /* Makes the sound r times as long at the same pitch (phase vocoder with locked peaks).
+     Each step compares two source frames one output hop apart, so phases never need unwrapping. */
+  function stretch(x,r,tell){
+    const N=2048,H=512,M=N/2,n=Math.round(x.length*r),out=new Float32Array(n),w=new Float64Array(N);
+    for(let i=0;i<N;i++)w[i]=.5-.5*Math.cos(2*Math.PI*i/N);
+    const re=new Float64Array(N),im=new Float64Array(N),ar=new Float64Array(M+1),ai=new Float64Array(M+1),br=new Float64Array(M+1),bi=new Float64Array(M+1),yr=new Float64Array(M+1),yi=new Float64Array(M+1),mag=new Float64Array(M+1),pk=new Int32Array(M+1);
+    let first=true,count=0;
+    for(let p=H-N;p<n;p+=H){
+      if(count++%400===0)tell(Math.max(0,p/n));
+      const s=Math.round((p+M)/r-M);
+      for(let i=0;i<N;i++){re[i]=(x[s-H+i]||0)*w[i];im[i]=(x[s+i]||0)*w[i]}
+      fft(re,im);
+      let ea=0,eb=0;
+      for(let k=0;k<=M;k++){
+        const q=(N-k)%N;
+        ar[k]=(re[k]+re[q])/2;ai[k]=(im[k]-im[q])/2;br[k]=(im[k]+im[q])/2;bi[k]=(re[q]-re[k])/2;
+        mag[k]=br[k]*br[k]+bi[k]*bi[k];ea+=ar[k]*ar[k]+ai[k]*ai[k];eb+=mag[k];
+      }
+      if(first||eb>4*ea){yr.set(br);yi.set(bi);first=false} /* a sudden attack: restart the phases to keep it sharp */
+      else{
+        let c=0;
+        for(let k=0;k<=M;k++){const m=mag[k];if((k<1||m>mag[k-1])&&(k<2||m>mag[k-2])&&(k>=M||m>=mag[k+1])&&(k>=M-1||m>=mag[k+2]))pk[c++]=k}
+        for(let i=0,k=0;i<c;i++){
+          const a=pk[i],end=i<c-1?(a+pk[i+1])>>1:M;
+          let u=yr[a]*ar[a]+yi[a]*ai[a],v=yi[a]*ar[a]-yr[a]*ai[a];const l=Math.hypot(u,v);
+          if(l>1e-20){u/=l;v/=l}else{u=1;v=0}
+          for(;k<=end;k++){yr[k]=br[k]*u-bi[k]*v;yi[k]=br[k]*v+bi[k]*u}
+        }
+        if(!c){yr.set(br);yi.set(bi)}
+      }
+      for(let k=0;k<=M;k++){re[k]=yr[k];im[k]=yi[k];if(k&&k<M){re[N-k]=yr[k];im[N-k]=-yi[k]}}
+      im[0]=im[M]=0;fft(im,re);
+      for(let i=Math.max(0,-p),e=Math.min(N,n-p);i<e;i++)out[p+i]+=re[i]*w[i]/(N*1.5);
+    }
+    return out;
+  }
+  /* Reads x at a different rate, like a record, filtering out anything too high to keep. */
+  function resample(x,step,n,tell){
+    const Z=16,R=512,h=new Float64Array(Z*R+2),c=Math.min(1,1/step)*.97,half=Z/c,out=new Float32Array(n);
+    for(let i=0;i<Z*R;i++){const t=i/R,a=Math.PI*t;h[i]=(t?Math.sin(a)/a:1)*(.42+.5*Math.cos(a/Z)+.08*Math.cos(2*a/Z))}
+    for(let i=0;i<n;i++){
+      if(i%2e6===0)tell(i/n);
+      const t=i*step;let s=0;
+      for(let j=Math.max(0,Math.ceil(t-half)),e=Math.min(x.length-1,Math.floor(t+half));j<=e;j++){const q=Math.abs(t-j)*c*R,k=q|0;s+=x[j]*(h[k]+(h[k+1]-h[k])*(q-k))}
+      out[i]=s*c;
+    }
+    return out;
+  }
+  /* Adds an echoing room: the sound convolved with noise that dies away over sec seconds, dulling as it goes. */
+  function reverb(x,amount,sec,tail,tell){
+    const pre=Math.round(SR*.015),m=Math.round(SR*sec),ir=new Float32Array(pre+m);
+    let seed=1,lp=0,e=0;
+    for(let i=0;i<m;i++){
+      seed=(Math.imul(seed,1664525)+1013904223)|0;
+      const u=i/m;lp+=(seed/2147483648-lp)*(.12+.6*Math.exp(-4*u));ir[pre+i]=lp*Math.pow(10,-3*u);
+    }
+    highpass(ir,200);for(const v of ir)e+=v*v;scale(ir,1/Math.sqrt(e));
+    let N=4096;while(N<ir.length*2)N*=2;
+    const B=N-ir.length+1,hr=new Float64Array(N),hi=new Float64Array(N),re=new Float64Array(N),im=new Float64Array(N),n=x.length+tail,out=new Float32Array(n);
+    hr.set(ir);fft(hr,hi);out.set(x);
+    for(let p=0;p<x.length;p+=2*B){ /* two blocks at a time, one in each half of the complex FFT */
+      tell(p/x.length);re.fill(0);im.fill(0);re.set(x.subarray(p,p+B));im.set(x.subarray(p+B,p+2*B));
+      fft(re,im);
+      for(let k=0;k<N;k++){const a=re[k]*hr[k]-im[k]*hi[k];im[k]=re[k]*hi[k]+im[k]*hr[k];re[k]=a}
+      fft(im,re);
+      const g=amount/N;
+      for(let i=0;i<N;i++){if(p+i<n)out[p+i]+=re[i]*g;if(p+B+i<n)out[p+B+i]+=im[i]*g}
+    }
+    const f=Math.min(n,tail>>1);for(let i=0;i<f;i++)out[n-1-i]*=.5-.5*Math.cos(Math.PI*i/f);
+    return out;
+  }
   /* What WAV Player does to each 8-bit value at its default volume of 10. */
   const player=c=>Math.trunc(Math.min(255,Math.max(0,Math.tanh((c-127)/127*10)*127+127)));
   /* Pick the value whose result inside WAV Player is closest to the target,
@@ -278,26 +380,31 @@ function workerMain(){
   }
   onmessage=ev=>{
     try{
-      const {x,o}=ev.data,n=x.length;
-      say(.05,"Trimming");
+      const {o}=ev.data;let {x}=ev.data;
+      const total0=Math.round(x.length/o.speed),pitch=(o.link?o.speed:1)*Math.pow(2,o.pitch/12),longer=pitch/o.speed;
+      const part=(a,b,t)=>q=>say(a+(b-a)*q,t);
+      if(Math.abs(longer-1)>1e-6)x=stretch(x,longer,part(.02,.3,"Changing speed and pitch"));
+      if(Math.abs(pitch-1)>1e-6)x=resample(x,pitch,total0,part(.3,.4,"Changing speed and pitch"));
+      say(.4,"Trimming");let n=x.length;
       const f=Math.min(Math.round(o.fade*SR/1000),n>>1);
       for(let i=0;i<f;i++){const g=.5-.5*Math.cos(Math.PI*i/f);x[i]*=g;x[n-1-i]*=g}
+      if(o.rev){x=reverb(x,o.rev/100,o.revlen,o.tail,part(.42,.55,"Adding reverb"));n=x.length}
       const top=.9;
       if(o.tune){
-        say(.1,"Cutting bass");highpass(x,o.hp);
+        say(.55,"Cutting bass");highpass(x,o.hp);
         const l0=loudness(x);
         if(l0!==null){
-          say(.3,"Evening out the volume");
+          say(.65,"Evening out the volume");
           const k=o.loud/100;
           scale(x,Math.pow(10,(-20-l0)/20));
           compress(x,.14,1.4+3*k);
-          say(.5,"Setting the volume");
+          say(.75,"Setting the volume");
           const l1=loudness(x),target=-22+13*k;
           scale(x,Math.pow(10,(target-(l1===null?target:l1))/20));
           limit(x,top);
         }
       }else{const p=peak(x);if(p>top)scale(x,top/p)}
-      say(.75,"Converting to 8-bit");
+      say(.85,"Converting to 8-bit");
       /* WAV Player fills the end of its last 4096-sample block with a loud click.
          Padding with silence leaves it almost nothing to fill. */
       const total=Math.ceil((n+2)/4096)*4096-2;
@@ -422,7 +529,10 @@ function refresh(){
   const f=+$("fade").value;$("fadev").textContent=f?(f<1000?f+" ms":(f/1000).toFixed(2)+" s"):"off";
   $("hpv").textContent=$("hp").value+" Hz";$("tuning").hidden=!$("tune").checked;
   $("quiet").hidden=mode()!=="max";
-  const n=count(),by=44+Math.ceil((n+2)/4096)*4096-2;$("size").textContent=by<1e6?Math.round(by/1e3)+" KB":(by/1e6).toFixed(1)+" MB";
+  const o=opts();$("speedv").textContent=o.speed.toFixed(2)+"×";
+  $("pitchv").textContent=o.pitch?(o.pitch>0?"+":"−")+Math.abs(o.pitch)+(Math.abs(o.pitch)===1?" semitone":" semitones"):"no change";
+  $("revv").textContent=o.rev?o.rev+"%":"off";$("revlenv").textContent=o.revlen.toFixed(1)+" s";$("revlen").disabled=!o.rev;
+  const n=Math.round(count()/o.speed)+o.tail,by=44+Math.ceil((n+2)/4096)*4096-2;$("size").textContent=fmt(n/SR,1)+" long, "+(by<1e6?Math.round(by/1e3)+" KB":(by/1e6).toFixed(1)+" MB");
   draw();
 }
 const mode=()=>document.querySelector("[name=mode]:checked").value;
@@ -457,11 +567,15 @@ for(const [id,set] of [["ts",setA],["te",setB]]){
 }
 $("sh").onclick=()=>setA(S.head);$("eh").onclick=()=>{const h=S.head;setB(h)};
 $("reset").onclick=()=>{stop();S.a=0;S.b=S.dur;S.head=0;view(0,S.dur);refresh()};
-for(const id of ["fade","hp","loud","tune"])$(id).oninput=()=>{stop();refresh()};
+for(const id of ["fade","hp","loud","tune","speed","pitch","rev","revlen","link"])$(id).oninput=()=>{stop();refresh()};
+const effects=(speed,rev,len)=>()=>{stop();$("speed").value=speed;$("pitch").value=0;$("rev").value=rev;$("revlen").value=len;$("link").checked=true;refresh()};
+$("fxslow").onclick=effects(.85,45,3);$("fxfast").onclick=effects(1.25,0,2.5);$("fxnone").onclick=effects(1,0,2.5);
 document.querySelectorAll("[name=mode],[name=src]").forEach(r=>r.onchange=()=>{const was=!!node&&r.name==="src",h=S.head;stop();refresh();if(was){S.head=h;play()}});
 
 /* ----- converting ----- */
-const opts=()=>({fade:+$("fade").value,tune:$("tune").checked,hp:+$("hp").value,loud:+$("loud").value,mode:mode()});
+/* tail is how many samples the reverb rings on after the clip ends: until it has dropped 40 dB. */
+const opts=()=>{const rev=+$("rev").value,revlen=+$("revlen").value;return{fade:+$("fade").value,tune:$("tune").checked,hp:+$("hp").value,loud:+$("loud").value,mode:mode(),
+  speed:+$("speed").value,pitch:+$("pitch").value,link:$("link").checked,rev,revlen,tail:rev?Math.round(revlen*SR*2/3):0}};
 let wurl=null,running=null;
 function render(){
   const o=opts(),i0=Math.round(S.a*SR),i1=i0+count(),key=JSON.stringify([i0,i1,o,S.file,S.x.length]);
@@ -494,14 +608,14 @@ async function play(){
     if(my!==token)return;
     const b=actx.createBuffer(1,data.length,SR);b.getChannelData(0).set(data);
     node=actx.createBufferSource();node.buffer=b;node.loop=$("loop").checked;node.connect(actx.destination);
-    const off=S.head-S.a,len=data.length/SR,me=node;node.start(0,off);
-    playInfo={t:actx.currentTime,off,len};
+    const rate=src==="flip"?opts().speed:1,off=(S.head-S.a)/rate,len=data.length/SR,me=node;node.start(0,off);
+    playInfo={t:actx.currentTime,off,len,rate};
     node.onended=()=>{if(node===me){stop();S.head=S.a;draw()}};
     $("play").textContent="Pause";tick();
   }catch(e){failed(e)}
 }
 function stop(){token++;if(node){pos();const n=node;node=null;n.onended=null;try{n.stop()}catch(e){}n.disconnect()}$("play").textContent="Play clip"}
-function pos(){if(!node)return;let t=actx.currentTime-playInfo.t+playInfo.off;t=node.loop?t%playInfo.len:Math.min(t,playInfo.len);S.head=S.a+t}
+function pos(){if(!node)return;let t=actx.currentTime-playInfo.t+playInfo.off;t=node.loop?t%playInfo.len:Math.min(t,playInfo.len);S.head=Math.min(S.b,S.a+t*playInfo.rate)}
 function tick(){if(!node)return;pos();const w=S.v1-S.v0;if(w<S.dur*.999&&(S.head>S.v1||S.head<S.v0))view(S.head,S.head+w);else draw();requestAnimationFrame(tick)}
 $("play").onclick=()=>node?(stop(),draw()):play();
 $("loop").onchange=()=>{if(node){const h=(pos(),S.head);stop();S.head=h;play()}};

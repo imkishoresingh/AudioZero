@@ -2,6 +2,10 @@
 
 A single web page that trims an audio file and converts it to a WAV for the Flipper Zero's **WAV Player** app. Everything runs in the browser, so files are never uploaded.
 
+## Effects
+
+Change the speed (0.5× to 2×), the pitch (up to 12 semitones either way) and add reverb. **Slowed + reverb** and **Sped up** set them in one click. Speed changes pitch too, like a record, unless you untick that option.
+
 ## Send files over USB
 
 In Chrome or Edge on a computer, **Send to Flipper** copies the file straight into `/ext/wav_player` on the SD card. Close qFlipper first, since only one program can use the connection. In other browsers, download the WAV and copy it over with qFlipper.
