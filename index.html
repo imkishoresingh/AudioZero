@@ -55,7 +55,9 @@ input[type=checkbox],input[type=radio]{accent-color:var(--act);width:18px;height
 
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .tools{margin:14px 0 0;justify-content:space-between}
-#play{min-width:104px}
+.seek{display:flex;align-items:center;gap:12px;font-variant-numeric:tabular-nums}
+.seek input{flex:1;min-width:0}.seek button{white-space:nowrap;padding:8px 12px}
+#play{min-width:142px}
 .pick{display:flex;border:1px solid var(--line);border-radius:7px;background:#fff;overflow:hidden}
 .pick label{position:relative;display:flex;align-items:center;padding:0 14px;min-height:40px;cursor:pointer}
 .pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
@@ -94,6 +96,7 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
 @media(max-width:760px){
   main{padding:20px 14px 40px}
   .grid,.fx{grid-template-columns:1fr}
+  .seek{flex-wrap:wrap;justify-content:space-between}.seek input{order:-1;flex:1 0 100%}
   .save{grid-template-columns:1fr}
   .save .row button{flex:1}
   #wavebox{height:180px}
@@ -127,6 +130,13 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
   <p class="err" id="err" role="alert" hidden></p>
 
   <div id="controls" hidden>
+    <div class="tools seek">
+      <button type="button" id="back" aria-label="Back 5 seconds">−5 s</button>
+      <span id="now"></span>
+      <input type="range" id="seek" min="0" step="any" value="0" aria-label="Position in the song">
+      <span id="total"></span>
+      <button type="button" id="fwd" aria-label="Forward 5 seconds">+5 s</button>
+    </div>
     <div class="row tools">
       <div class="row">
         <button type="button" class="main" id="play">Play clip</button>
@@ -151,7 +161,7 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
           <div class="field"><label for="ts">Start</label><input type="text" id="ts" inputmode="text" autocomplete="off"><button type="button" id="sh">Start at playhead</button></div>
           <div class="field"><label for="te">End</label><input type="text" id="te" inputmode="text" autocomplete="off"><button type="button" id="eh">End at playhead</button></div>
         </div>
-        <p class="note">Drag the two bars, or type a time like 1:23.5. Click the waveform to move the playhead.</p>
+        <p class="note">Drag the two bars, or type a time like 1:23.5. Click the waveform or use the bar under it to play from any point.</p>
         <div class="field" style="margin-top:18px"><label for="fade">Fade in and out <output id="fadev"></output></label><input type="range" id="fade" min="0" max="3000" step="10" value="20"></div>
         <div class="row" style="margin-top:14px"><button type="button" id="reset">Use the whole file</button><button type="button" id="other">Open another file</button></div>
       </section>
@@ -425,7 +435,7 @@ function workerMain(){
 /* ---------- page ---------- */
 const $=i=>document.getElementById(i),SR=48000,MIN=.02;
 const S={x:null,dur:0,a:0,b:0,v0:0,v1:0,head:0,peaks:null,file:""};
-let actx=null,node=null,playInfo=null,made=null,job=0;
+let actx=null,node=null,playInfo=null,made=null,madeAll=null,job=0;
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
 function fmt(t,d=3){t=Math.max(0,t);const k=10**d,r=Math.round(t*k),m=Math.floor(r/(60*k)),s=(r-m*60*k)/k;return m+":"+s.toFixed(d).padStart(d?3+d:2,"0")}
 function parseTime(s){
@@ -461,7 +471,7 @@ async function load(file){
     let x;const c=ab.numberOfChannels;
     if(c===1)x=new Float32Array(ab.getChannelData(0));
     else{x=new Float32Array(ab.length);const use=c>=6?[0,1,2]:[...Array(Math.min(c,4)).keys()];for(const k of use){const d=ab.getChannelData(k);for(let i=0;i<x.length;i++)x[i]+=d[i]/use.length}}
-    S.x=x;S.dur=x.length/SR;S.a=0;S.b=S.dur;S.v0=0;S.v1=S.dur;S.head=0;S.file=file.name;S.peaks=pyramid(x);made=null;
+    S.x=x;S.dur=x.length/SR;S.a=0;S.b=S.dur;S.v0=0;S.v1=S.dur;S.head=0;S.file=file.name;S.peaks=pyramid(x);made=madeAll=null;
     $("fname").textContent=file.name;$("name").value=safeName(file.name);
     $("editor").hidden=false;$("controls").hidden=false;busy();refresh();
   }catch(e){
@@ -514,6 +524,8 @@ function bars(g,w,h,t0,t1,cell){
 }
 function draw(){
   if(!S.x||$("editor").hidden)return;
+  const e=$("seek");e.max=S.dur;e.value=S.head;e.setAttribute("aria-valuetext",fmt(S.head,1));$("now").textContent=fmt(S.head,1);$("total").textContent=fmt(S.dur,1);
+  if(!node)$("play").textContent=outside()?"Play from here":"Play clip";
   let [g,w,h]=fit($("wave"));bars(g,w,h,S.v0,S.v1,4);
   const at=t=>(t-S.v0)/(S.v1-S.v0)*w,p=at(S.head);
   if(p>=0&&p<=w){g.fillStyle="#fff3e4";g.fillRect(p-2.5,0,5,h);g.fillStyle="#301600";g.fillRect(p-1,0,2,h)}
@@ -554,7 +566,19 @@ for(const [id,set,get] of [["hs",setA,()=>S.a],["he",setB,()=>S.b]]){
     if(d){e.preventDefault();set(get()+d*st)}else if(e.key==="Home"){e.preventDefault();set(0)}else if(e.key==="End"){e.preventDefault();set(S.dur)}else return;
     const t=get();if(t<S.v0||t>S.v1)view(t-(S.v1-S.v0)/2,t+(S.v1-S.v0)/2)};
 }
-$("wavebox").onclick=e=>{if(e.target.classList.contains("handle"))return;const was=!!node;stop();S.head=clamp(tAt(e),0,S.dur);refresh();if(was&&S.head>=S.a&&S.head<S.b)play()};
+$("wavebox").onclick=e=>{if(e.target.classList.contains("handle"))return;seek(tAt(e))};
+/* Moves the playhead anywhere in the song, and keeps playing if it was. */
+function seek(t){
+  const was=!!node;stop();S.head=clamp(t,0,S.dur);
+  if(S.head<S.v0||S.head>S.v1){const w=(S.v1-S.v0)/2;view(S.head-w,S.head+w)}
+  refresh();if(was)play();
+}
+const skip=d=>{pos();seek(S.head+d)};
+$("back").onclick=()=>skip(-5);$("fwd").onclick=()=>skip(5);
+{const e=$("seek");let was=false;
+ e.oninput=()=>{const t=+e.value;was=was||!!node;stop();seek(t)};
+ e.onchange=()=>{if(was){was=false;play()}};
+ e.onkeydown=k=>{const d={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[k.key];if(d){k.preventDefault();skip(d*(k.shiftKey?1:5))}}}
 $("wavebox").addEventListener("wheel",e=>{if(e.ctrlKey||e.metaKey){e.preventDefault();zoom(Math.exp(clamp(e.deltaY,-50,50)*.01),tAt(e))}else if(Math.abs(e.deltaX)>Math.abs(e.deltaY)){e.preventDefault();const d=e.deltaX/$("wavebox").clientWidth*(S.v1-S.v0);view(S.v0+d,S.v1+d)}},{passive:false});
 {const m=$("mini");let on=false;const go=e=>{const r=m.getBoundingClientRect(),c=(e.clientX-r.left)/r.width*S.dur,w=S.v1-S.v0;view(c-w/2,c+w/2)};
  m.onpointerdown=e=>{on=true;m.setPointerCapture(e.pointerId);go(e)};m.onpointermove=e=>{if(on)go(e)};m.onpointerup=m.onpointercancel=()=>{on=false}}
@@ -577,18 +601,19 @@ document.querySelectorAll("[name=mode],[name=src]").forEach(r=>r.onchange=()=>{c
 const opts=()=>{const rev=+$("rev").value,revlen=+$("revlen").value;return{fade:+$("fade").value,tune:$("tune").checked,hp:+$("hp").value,loud:+$("loud").value,mode:mode(),
   speed:+$("speed").value,pitch:+$("pitch").value,link:$("link").checked,rev,revlen,tail:rev?Math.round(revlen*SR*2/3):0}};
 let wurl=null,running=null;
-function render(){
-  const o=opts(),i0=Math.round(S.a*SR),i1=i0+count(),key=JSON.stringify([i0,i1,o,S.file,S.x.length]);
-  if(made&&made.key===key)return Promise.resolve(made);
+function render(all){
+  const o=opts(),i0=all?0:Math.round(S.a*SR),i1=all?S.x.length:i0+count(),key=JSON.stringify([i0,i1,o,S.file,S.x.length]);
+  for(const m of [made,madeAll])if(m&&m.key===key)return Promise.resolve(m);
   if(running&&running.key===key)return running.p;
   if(running)running.kill();
-  made=null;busy("Converting",.02);
+  if(all)madeAll=null;else made=null;
+  busy("Converting",.02);
   wurl=wurl||URL.createObjectURL(new Blob(["("+workerMain+")()"],{type:"text/javascript"}));
   const w=new Worker(wurl),r={key};
   r.p=new Promise((ok,no)=>{
     const end=()=>{w.terminate();if(running===r){running=null;busy()}};
     r.kill=()=>{w.terminate();no({cancel:true})};
-    w.onmessage=e=>{const m=e.data;if(m.t)busy(m.t,m.p);else{end();if(m.err)no(m);else{made={key,wav:m.wav,sim:m.sim};ok(made)}}};
+    w.onmessage=e=>{const m=e.data;if(m.t)busy(m.t,m.p);else{end();if(m.err)no(m);else{const d={key,wav:m.wav,sim:m.sim};if(all)madeAll=d;else made=d;ok(d)}}};
     w.onerror=()=>{end();no({})};
     const x=S.x.slice(i0,i1);w.postMessage({x,o},[x.buffer]);
   });
@@ -596,30 +621,33 @@ function render(){
 }
 const failed=e=>{if(!e||!e.cancel)showErr("The conversion failed, probably because the clip is too long for this browser's memory. Try a shorter clip.")};
 
-/* ----- playing ----- */
+/* ----- playing -----
+   Inside the clip, only the clip plays. Anywhere else, the song plays on from the playhead. */
+const outside=()=>S.head<S.a-.001||(S.head>S.b+.01&&S.head<S.dur-.01);
 let token=0;
 async function play(){
   showErr("");const my=++token;
   actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume();
   const src=document.querySelector("[name=src]:checked").value;
-  if(S.head<S.a||S.head>=S.b-.01)S.head=S.a;
+  const all=outside(),a=all?0:S.a,b=all?S.dur:S.b;if(!all&&S.head>=S.b-.01)S.head=S.a;
   try{
-    let data;if(src==="flip")data=(await render()).sim;else{const i=Math.round(S.a*SR);data=S.x.subarray(i,i+count())}
+    let data;if(src==="flip")data=(await render(all)).sim;else{const i=Math.round(a*SR);data=all?S.x:S.x.subarray(i,i+count())}
     if(my!==token)return;
-    const b=actx.createBuffer(1,data.length,SR);b.getChannelData(0).set(data);
-    node=actx.createBufferSource();node.buffer=b;node.loop=$("loop").checked;node.connect(actx.destination);
-    const rate=src==="flip"?opts().speed:1,off=(S.head-S.a)/rate,len=data.length/SR,me=node;node.start(0,off);
-    playInfo={t:actx.currentTime,off,len,rate};
+    const ab=actx.createBuffer(1,data.length,SR);ab.getChannelData(0).set(data);
+    node=actx.createBufferSource();node.buffer=ab;node.loop=$("loop").checked;node.connect(actx.destination);
+    const rate=src==="flip"?opts().speed:1,off=Math.max(0,S.head-a)/rate,len=data.length/SR,me=node;node.start(0,off);
+    playInfo={t:actx.currentTime,off,len,rate,a,b};
     node.onended=()=>{if(node===me){stop();S.head=S.a;draw()}};
     $("play").textContent="Pause";tick();
   }catch(e){failed(e)}
 }
 function stop(){token++;if(node){pos();const n=node;node=null;n.onended=null;try{n.stop()}catch(e){}n.disconnect()}$("play").textContent="Play clip"}
-function pos(){if(!node)return;let t=actx.currentTime-playInfo.t+playInfo.off;t=node.loop?t%playInfo.len:Math.min(t,playInfo.len);S.head=Math.min(S.b,S.a+t*playInfo.rate)}
+function pos(){if(!node)return;let t=actx.currentTime-playInfo.t+playInfo.off;t=node.loop?t%playInfo.len:Math.min(t,playInfo.len);S.head=Math.min(playInfo.b,playInfo.a+t*playInfo.rate)}
 function tick(){if(!node)return;pos();const w=S.v1-S.v0;if(w<S.dur*.999&&(S.head>S.v1||S.head<S.v0))view(S.head,S.head+w);else draw();requestAnimationFrame(tick)}
 $("play").onclick=()=>node?(stop(),draw()):play();
 $("loop").onchange=()=>{if(node){const h=(pos(),S.head);stop();S.head=h;play()}};
-document.addEventListener("keydown",e=>{if(e.key===" "&&S.x&&!e.target.closest("button,input,select,a")){e.preventDefault();$("play").click()}});
+document.addEventListener("keydown",e=>{if(!S.x||sending||e.metaKey||e.ctrlKey||e.altKey||e.target.closest("button,input,select,a"))return;
+  if(e.key===" "){e.preventDefault();$("play").click()}else if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();skip(e.key==="ArrowLeft"?-5:5)}});
 
 /* ----- saving ----- */
 $("save").onclick=async()=>{
