@@ -2,6 +2,10 @@
 
 A single web page that trims an audio file and converts it to a WAV for the Flipper Zero's **WAV Player** app. Everything runs in the browser, so files are never uploaded.
 
+## Send files over USB
+
+In Chrome or Edge on a computer, **Send to Flipper** copies the file straight into `/ext/wav_player` on the SD card. Close qFlipper first, since only one program can use the connection. In other browsers, download the WAV and copy it over with qFlipper.
+
 ## Put it on GitHub Pages
 
 1. Create a public repository and upload `index.html`.

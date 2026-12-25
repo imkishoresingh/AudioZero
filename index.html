@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Audio to Flipper Zero WAV</title>
+<title>AudioZero: audio for Flipper Zero</title>
 <meta name="description" content="Trim any audio file and convert it to a WAV that plays cleanly on a Flipper Zero.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23ff9a3c'/%3E%3Cpath d='M2 7h2v2H2zM5 5h2v6H5zM8 3h2v10H8zM11 6h2v4h-2z' fill='%23301600'/%3E%3C/svg%3E">
 <style>
@@ -77,7 +77,11 @@ legend{font-weight:600;padding:0;margin-bottom:4px}
 fieldset .check{align-items:flex-start;padding:7px 0;min-height:0}
 fieldset .check input{margin-top:3px}
 .save{margin-top:34px;padding-top:24px;border-top:2px solid var(--ink);display:grid;grid-template-columns:1fr auto;gap:8px 14px;align-items:end}
-.save .note{grid-column:1/-1}
+.save .note,.save .ok,#prog{grid-column:1/-1}
+#prog{font-weight:600;margin-top:8px}
+#prog .bar{border-color:var(--ink);max-width:none;margin-top:6px}#prog .bar i{background:var(--act)}
+.ok{margin:8px 0 0;font-weight:600;color:#17563a}
+[inert]{opacity:.5}
 .name{display:flex;align-items:center;gap:8px}
 .steps{margin-top:40px}
 ol{margin:0 0 12px;padding-left:1.3em;max-width:68ch}li{margin-bottom:6px;padding-left:4px}
@@ -87,7 +91,7 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
   main{padding:20px 14px 40px}
   .grid{grid-template-columns:1fr}
   .save{grid-template-columns:1fr}
-  .save .main{width:100%}
+  .save .row button{flex:1}
   #wavebox{height:180px}
   .screen{border-width:7px;border-radius:12px}
 }
@@ -163,7 +167,10 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
 
     <div class="save">
       <div class="field"><label for="name">File name <output id="size"></output></label><div class="name"><input type="text" id="name" autocomplete="off" spellcheck="false" maxlength="40"><span>.wav</span></div></div>
-      <button type="button" class="main" id="save">Download WAV</button>
+      <div class="row"><button type="button" id="save">Download WAV</button><button type="button" class="main" id="send">Send to Flipper</button></div>
+      <div id="prog" aria-hidden="true" hidden><span id="progtext"></span><div class="bar"><i id="progbar"></i></div></div>
+      <p class="ok" id="sent" role="status" hidden></p>
+      <p class="note" id="nousb" hidden>To send files straight to the Flipper, open this page in Chrome or Edge on a computer.</p>
       <p class="note" id="quiet">This file sounds very quiet on a computer. WAV Player boosts everything 10 times, so the file is made quiet to come out right on the Flipper. Preview it here instead.</p>
     </div>
   </div>
@@ -171,10 +178,11 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
   <section class="steps">
     <h2>Get it onto your Flipper</h2>
     <ol>
-      <li>Connect the Flipper, open qFlipper, and copy the WAV into the <code>wav_player</code> folder on the SD card.</li>
-      <li>Close qFlipper and unplug the cable.</li>
+      <li>Connect the Flipper with a USB cable and close qFlipper, since only one program can use the connection.</li>
+      <li>Click <strong>Send to Flipper</strong> and pick your Flipper from the list. The file goes into the <code>wav_player</code> folder on the SD card.</li>
       <li>On the Flipper, open Apps, then Media, then <strong>WAV Player</strong>, and pick the file. It repeats until you press Back.</li>
     </ol>
+    <p><strong>No Send button?</strong> It needs Chrome or Edge on a computer. Otherwise, download the WAV and copy it into <code>wav_player</code> with qFlipper.</p>
     <p><strong>Seeing "out of memory"?</strong> You're probably in Music Player, which is a different app that only plays ringtone notes. Install WAV Player from the Flipper mobile app.</p>
     <p class="note">The Flipper's buzzer has almost no bass, so it will sound thinner than the preview.</p>
   </section>
@@ -323,13 +331,13 @@ function safeName(s){
   return s.slice(0,40).replace(/[_-]+$/,"")||"clip";
 }
 function showErr(t){$("err").textContent=t||"";$("err").hidden=!t}
-function busy(t,p){$("busy").hidden=!t;if(t){$("busytext").textContent=t;$("busybar").style.width=Math.round((p||0)*100)+"%"}}
+function busy(t,p){$("prog").hidden=!(t&&sending);$("progtext").textContent=t||"";$("progbar").style.width=Math.round((p||0)*100)+"%";$("busy").hidden=!t;if(t){$("busytext").textContent=t;$("busybar").style.width=Math.round((p||0)*100)+"%"}}
 const paint=()=>new Promise(r=>setTimeout(r,30));
 
 /* ----- loading ----- */
 async function load(file){
-  if(!file)return;
-  stop();showErr("");busy("Reading "+file.name,.2);$("drop").hidden=true;const id=++job;
+  if(!file||sending)return;
+  stop();showErr("");$("sent").hidden=true;busy("Reading "+file.name,.2);$("drop").hidden=true;const id=++job;
   try{
     const buf=await file.arrayBuffer();if(id!==job)return;
     if(!buf.byteLength)throw{msg:"That file is empty."};
@@ -507,10 +515,122 @@ $("save").onclick=async()=>{
   }catch(e){failed(e)}
 };
 
+/* ----- sending over USB -----
+   Uses the Flipper's own text commands (the same ones its official
+   storage.py tool uses) through the browser's serial port support. */
+const DIR="/ext/wav_player",TMP=DIR+"/.audiozero.tmp",CHUNK=8192;
+const stopWith=msg=>{throw{msg}};
+class Flipper{
+  constructor(port){this.port=port;this.buf="";this.wake=null;this.dead=false}
+  async open(){
+    try{await this.port.open({baudRate:115200,bufferSize:16384})}
+    catch(e){stopWith("Couldn't connect to the Flipper. Close qFlipper and any other page using it, then try again.")}
+    this.w=this.port.writable.getWriter();this.r=this.port.readable.getReader();this.pump=this.listen();
+    try{await this.port.setSignals({dataTerminalReady:true})}catch(e){}
+    try{await this.until(">: ",3000)}catch(e){if(this.dead)throw e;await this.write("\r");await this.until(">: ",4000)}
+    await new Promise(r=>setTimeout(r,150));this.buf="";
+  }
+  async listen(){
+    try{for(;;){const {value,done}=await this.r.read();if(done)break;let t="";for(const b of value)t+=String.fromCharCode(b);this.buf+=t;this.wake&&this.wake()}}catch(e){}
+    this.dead=true;this.wake&&this.wake();
+  }
+  async until(mark,ms=10000){
+    const end=Date.now()+ms;
+    for(;;){
+      const i=this.buf.indexOf(mark);
+      if(i>=0){const out=this.buf.slice(0,i);this.buf=this.buf.slice(i+mark.length);return out}
+      if(this.dead)stopWith("The Flipper was disconnected before the file finished sending.");
+      const left=end-Date.now();if(left<=0)stopWith("The Flipper stopped answering. Unplug it, plug it back in, and try again.");
+      await new Promise(r=>{const t=setTimeout(r,left);this.wake=()=>{clearTimeout(t);r()}});this.wake=null;
+    }
+  }
+  async write(d){
+    if(typeof d==="string")d=new TextEncoder().encode(d);
+    try{await Promise.race([this.w.write(d),new Promise((_,no)=>setTimeout(no,60000))])}
+    catch(e){stopWith(this.dead?"The Flipper was disconnected before the file finished sending.":"The Flipper stopped accepting data. Unplug it, plug it back in, and try again.")}
+  }
+  /* Sends a command and returns {text, err}. */
+  async cmd(line){
+    await this.write(line+"\r");await this.until("\r\n");
+    const text=(await this.until(">: ")).trim(),m=text.match(/Storage error: ([^\r\n]+)/);
+    return {text,err:m?m[1].trim():null};
+  }
+  async put(path,bytes,progress){
+    for(let i=0;i<bytes.length;i+=CHUNK){
+      const part=bytes.subarray(i,i+CHUNK);
+      await this.write(`storage write_chunk "${path}" ${part.length}\r`);await this.until("\r\n");
+      const a=await this.until("\r\n");
+      if(!a.includes("Ready"))stopWith("The Flipper couldn't write to its SD card ("+a.replace("Storage error: ","").trim()+").");
+      await this.write(part);
+      const after=await this.until(">: ",60000);
+      if(after.includes("Storage error"))stopWith("The Flipper couldn't finish writing to its SD card. It may be full or damaged.");
+      progress(Math.min(1,(i+part.length)/bytes.length));
+    }
+  }
+  async close(){
+    try{await this.r.cancel()}catch(e){}try{await this.pump}catch(e){}
+    try{this.r.releaseLock()}catch(e){}try{this.w.releaseLock()}catch(e){}
+    try{await this.port.close()}catch(e){}
+  }
+}
+let sending=null;
+function lock(on){
+  for(const e of document.querySelectorAll(".tools,.grid,.name"))e.inert=on;
+  $("save").disabled=on;$("send").textContent=on?"Cancel":"Send to Flipper";$("send").disabled=false;
+}
+async function send(){
+  stop();showErr("");$("sent").hidden=true;
+  let port;
+  try{port=await navigator.serial.requestPort({filters:[{usbVendorId:0x0483,usbProductId:0x5740}]})}
+  catch(e){if(e.name!=="NotFoundError")showErr("This browser blocked access to USB devices for this page.");return}
+  const me=sending={cancel:false},f=new Flipper(port),name=safeName($("name").value+".x"),path=DIR+"/"+name+".wav";
+  $("name").value=name;lock(true);let made=false,opened=false;
+  const check=()=>{if(me.cancel)throw{cancel:true}};
+  try{
+    let wav;try{wav=new Uint8Array((await render()).wav)}catch(e){stopWith("The conversion failed, probably because the clip is too long for this browser's memory. Try a shorter clip.")}
+    check();busy("Connecting to the Flipper",.02);
+    opened=true;await f.open();
+    const card=await f.cmd("storage stat /ext");
+    if(card.err)stopWith("The Flipper can't read its SD card. Check that one is inserted, then try again.");
+    const free=card.text.match(/(\d+)KiB free/);
+    if(free&&+free[1]*1024<wav.length+65536)stopWith("There isn't enough space on the SD card. This file needs "+(wav.length/1e6).toFixed(1)+" MB.");
+    const dir=await f.cmd(`storage stat "${DIR}"`);
+    if(dir.err){const m=await f.cmd(`storage mkdir "${DIR}"`);if(m.err)stopWith("Couldn't create the wav_player folder on the SD card ("+m.err+").")}
+    const old=await f.cmd(`storage stat "${path}"`);
+    if(!old.err&&!confirm(name+".wav is already on the Flipper. Replace it?"))throw{cancel:true};
+    await f.cmd(`storage remove "${TMP}"`);
+    made=true;const t0=Date.now();
+    await f.put(TMP,wav,q=>{
+      check();const s=(Date.now()-t0)/1000,left=Math.ceil(s/q-s);
+      busy("Sending to the Flipper, "+Math.floor(q*100)+"%"+(s>2&&left>0?", about "+(left<60?left+" s":Math.ceil(left/60)+" min")+" left":""),q);
+    });
+    busy("Checking the file",1);
+    const got=await f.cmd(`storage stat "${TMP}"`),n=got.text.match(/size: (\d+)/);
+    if(!n||+n[1]!==wav.length)stopWith("The file didn't arrive complete, so it wasn't saved. Try sending it again.");
+    if(!old.err){const d=await f.cmd(`storage remove "${path}"`);if(d.err)stopWith("Couldn't replace the old file ("+d.err+"). If it's playing on the Flipper, press Back there and try again.")}
+    const mv=await f.cmd(`storage rename "${TMP}" "${path}"`);if(mv.err)stopWith("Couldn't save the file ("+mv.err+").");
+    made=false;
+    const app=await f.cmd('storage stat "/ext/apps/Media/wav_player.fap"');
+    $("sent").textContent=name+".wav is on your Flipper. "+(app.err?"WAV Player doesn't seem to be installed there, so add it from the Flipper mobile app first, then pick the file.":"Open Apps, then Media, then WAV Player, and pick it.");
+    $("sent").hidden=false;
+  }catch(e){
+    if(made&&!f.dead)try{await f.cmd(`storage remove "${TMP}"`)}catch(_){}
+    if(!e||!e.cancel)showErr(e&&e.msg||"Something went wrong while sending. Unplug the Flipper, plug it back in, and try again.");
+  }finally{
+    if(opened)await f.close();
+    busy();sending=null;lock(false);
+  }
+}
+if("serial" in navigator){
+  $("send").onclick=()=>{if(sending){sending.cancel=true;$("send").disabled=true}else send()};
+  addEventListener("beforeunload",e=>{if(sending)e.preventDefault()});
+}else{$("send").hidden=true;$("save").classList.add("main");$("nousb").hidden=false}
+
 /* ----- choosing files ----- */
 $("choose").onclick=()=>$("file").click();
 $("file").onchange=e=>{load(e.target.files[0]);e.target.value=""};
 $("other").onclick=()=>$("file").click();
+$("name").oninput=()=>{$("sent").hidden=true};
 addEventListener("dragover",e=>{e.preventDefault();$("screen").classList.add("over")});
 addEventListener("dragleave",e=>{if(!e.relatedTarget)$("screen").classList.remove("over")});
 addEventListener("drop",e=>{e.preventDefault();$("screen").classList.remove("over");load(e.dataTransfer.files[0])});
