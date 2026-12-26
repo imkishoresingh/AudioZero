@@ -144,6 +144,7 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
           <label><input type="radio" name="src" value="flip" checked>Flipper version</label>
           <label><input type="radio" name="src" value="orig">Original</label>
         </div>
+        <label class="check"><input type="checkbox" id="spk" checked>Imitate its speaker</label>
         <label class="check"><input type="checkbox" id="loop">Loop</label>
       </div>
       <div class="row">
@@ -169,8 +170,9 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
         <h2>Sound</h2>
         <label class="check"><input type="checkbox" id="tune" checked>Tune for the Flipper's speaker</label>
         <div id="tuning">
-          <div class="field" style="margin-top:8px"><label for="loud">Volume</label><input type="range" id="loud" min="0" max="100" value="45"><div class="ends"><span>Cleaner</span><span>Louder</span></div></div>
-          <div class="field"><label for="hp">Cut bass below <output id="hpv"></output></label><input type="range" id="hp" min="80" max="900" step="10" value="300"></div>
+          <div class="field" style="margin-top:8px"><label for="loud">Volume</label><input type="range" id="loud" min="0" max="100" value="70"><div class="ends"><span>Cleaner</span><span>Louder</span></div></div>
+          <div class="field"><label for="clear">Clarity <output id="clearv"></output></label><input type="range" id="clear" min="0" max="100" value="60"><div class="ends"><span>Warmer</span><span>Crisper</span></div></div>
+          <div class="field"><label for="hp">Cut bass below <output id="hpv"></output></label><input type="range" id="hp" min="80" max="900" step="10" value="400"></div>
         </div>
         <fieldset><legend>Flipper volume</legend>
           <label class="check"><input type="radio" name="mode" value="max" checked><span>Leave it at max, where WAV Player starts</span></label>
@@ -214,7 +216,8 @@ footer{margin-top:36px;color:var(--soft);font-size:.92rem}
     </ol>
     <p><strong>No Send button?</strong> It needs Chrome or Edge on a computer. Otherwise, download the WAV and copy it into <code>wav_player</code> with qFlipper.</p>
     <p><strong>Seeing "out of memory"?</strong> You're probably in Music Player, which is a different app that only plays ringtone notes. Install WAV Player from the Flipper mobile app.</p>
-    <p class="note">The Flipper's buzzer has almost no bass, so it will sound thinner than the preview.</p>
+    <p><strong>Sounds muffled?</strong> Move <strong>Clarity</strong> toward Crisper, then raise <strong>Volume</strong>. The Flipper's speaker plays very little bass or treble.</p>
+    <p class="note"><strong>Imitate its speaker</strong> is an estimate from the speaker's rated range, so the real one will sound a little different.</p>
   </section>
   <footer>Unofficial tool, not affiliated with Flipper Devices.</footer>
 </main>
@@ -235,6 +238,15 @@ function workerMain(){
   function highpass(x,f){
     const w=2*Math.PI*f/SR,c=Math.cos(w),al=Math.sin(w)*Math.SQRT1_2,a0=1+al;
     biquad(x,(1+c)/2/a0,-(1+c)/a0,(1+c)/2/a0,-2*c/a0,(1-al)/a0);
+  }
+  function lowpass(x,f){
+    const w=2*Math.PI*f/SR,c=Math.cos(w),al=Math.sin(w)*Math.SQRT1_2,a0=1+al;
+    biquad(x,(1-c)/2/a0,(1-c)/a0,(1-c)/2/a0,-2*c/a0,(1-al)/a0);
+  }
+  /* Raises everything above f by db. */
+  function highshelf(x,f,db){
+    const A=Math.pow(10,db/40),w=2*Math.PI*f/SR,c=Math.cos(w),q=Math.sin(w)*Math.SQRT1_2*2*Math.sqrt(A),a0=A+1-(A-1)*c+q;
+    biquad(x,A*(A+1+(A-1)*c+q)/a0,-2*A*(A-1+(A+1)*c)/a0,A*(A+1+(A-1)*c-q)/a0,2*(A-1-(A+1)*c)/a0,(A+1-(A-1)*c-q)/a0);
   }
   /* Integrated loudness, ITU-R BS.1770 (48 kHz coefficients) with both gates. */
   function loudness(x){
@@ -258,8 +270,8 @@ function workerMain(){
   }
   const scale=(x,g)=>{for(let i=0;i<x.length;i++)x[i]*=g};
   const peak=x=>{let p=0;for(let i=0;i<x.length;i++){const a=Math.abs(x[i]);if(a>p)p=a}return p};
-  function compress(x,thr,ratio){
-    const at=Math.exp(-1/(SR*.012)),re=Math.exp(-1/(SR*.18)),k=1/ratio-1,N=16;
+  function compress(x,thr,ratio,attack,release){
+    const at=Math.exp(-1/(SR*attack)),re=Math.exp(-1/(SR*release)),k=1/ratio-1,N=16;
     let env=0,g=1,gt=1,dg=0;
     for(let i=0;i<x.length;i++){
       const a=Math.abs(x[i]);env=a>env?a+(env-a)*at:a+(env-a)*re;
@@ -401,17 +413,23 @@ function workerMain(){
       if(o.rev){x=reverb(x,o.rev/100,o.revlen,o.tail,part(.42,.55,"Adding reverb"));n=x.length}
       const top=.9;
       if(o.tune){
-        say(.55,"Cutting bass");highpass(x,o.hp);
+        say(.55,"Cutting bass");highpass(x,o.hp);highpass(x,o.hp);
+        /* The speaker is rated for 100-2500 Hz, so voices and melodies lose their edge.
+           Lift what it plays weakly, and drop what it can't play at all. */
+        if(o.clear){highshelf(x,1800,o.clear*.18);lowpass(x,8000)}
         const l0=loudness(x);
         if(l0!==null){
           say(.65,"Evening out the volume");
           const k=o.loud/100;
           scale(x,Math.pow(10,(-20-l0)/20));
-          compress(x,.14,1.4+3*k);
+          compress(x,.14,1.4+3*k,.012,.18);compress(x,.2,1.5+3*k,.001,.05);
           say(.75,"Setting the volume");
-          const l1=loudness(x),target=-22+13*k;
-          scale(x,Math.pow(10,(target-(l1===null?target:l1))/20));
-          limit(x,top);
+          /* Aim for a loudness as heard through the speaker. The limiter takes some away, so go round again. */
+          const heard=()=>{const y=x.slice();highpass(y,400);lowpass(y,2500);return loudness(y)},target=-23+13*k;
+          for(let i=0;i<3;i++){
+            const l=heard(),g=l===null?0:target-l;if(i&&g<.5)break;
+            scale(x,Math.pow(10,(i?Math.min(g,4):g)/20));limit(x,top);
+          }
         }
       }else{const p=peak(x);if(p>top)scale(x,top/p)}
       say(.85,"Converting to 8-bit");
@@ -539,7 +557,7 @@ function refresh(){
   for(const [id,t] of [["ts",S.a],["te",S.b]])if(document.activeElement!==$(id)){$(id).value=fmt(t);$(id).removeAttribute("aria-invalid")}
   for(const [id,t,a,b] of [["hs",S.a,0,S.b],["he",S.b,S.a,S.dur]]){const e=$(id);e.setAttribute("aria-valuemin",a.toFixed(3));e.setAttribute("aria-valuemax",b.toFixed(3));e.setAttribute("aria-valuenow",t.toFixed(3));e.setAttribute("aria-valuetext",fmt(t))}
   const f=+$("fade").value;$("fadev").textContent=f?(f<1000?f+" ms":(f/1000).toFixed(2)+" s"):"off";
-  $("hpv").textContent=$("hp").value+" Hz";$("tuning").hidden=!$("tune").checked;
+  $("clearv").textContent=+$("clear").value?$("clear").value+"%":"off";$("hpv").textContent=$("hp").value+" Hz";$("tuning").hidden=!$("tune").checked;
   $("quiet").hidden=mode()!=="max";
   const o=opts();$("speedv").textContent=o.speed.toFixed(2)+"×";
   $("pitchv").textContent=o.pitch?(o.pitch>0?"+":"−")+Math.abs(o.pitch)+(Math.abs(o.pitch)===1?" semitone":" semitones"):"no change";
@@ -591,14 +609,14 @@ for(const [id,set] of [["ts",setA],["te",setB]]){
 }
 $("sh").onclick=()=>setA(S.head);$("eh").onclick=()=>{const h=S.head;setB(h)};
 $("reset").onclick=()=>{stop();S.a=0;S.b=S.dur;S.head=0;view(0,S.dur);refresh()};
-for(const id of ["fade","hp","loud","tune","speed","pitch","rev","revlen","link"])$(id).oninput=()=>{stop();refresh()};
+for(const id of ["fade","hp","loud","clear","tune","speed","pitch","rev","revlen","link"])$(id).oninput=()=>{stop();refresh()};
 const effects=(speed,rev,len)=>()=>{stop();$("speed").value=speed;$("pitch").value=0;$("rev").value=rev;$("revlen").value=len;$("link").checked=true;refresh()};
 $("fxslow").onclick=effects(.85,45,3);$("fxfast").onclick=effects(1.25,0,2.5);$("fxnone").onclick=effects(1,0,2.5);
 document.querySelectorAll("[name=mode],[name=src]").forEach(r=>r.onchange=()=>{const was=!!node&&r.name==="src",h=S.head;stop();refresh();if(was){S.head=h;play()}});
 
 /* ----- converting ----- */
 /* tail is how many samples the reverb rings on after the clip ends: until it has dropped 40 dB. */
-const opts=()=>{const rev=+$("rev").value,revlen=+$("revlen").value;return{fade:+$("fade").value,tune:$("tune").checked,hp:+$("hp").value,loud:+$("loud").value,mode:mode(),
+const opts=()=>{const rev=+$("rev").value,revlen=+$("revlen").value;return{fade:+$("fade").value,tune:$("tune").checked,hp:+$("hp").value,loud:+$("loud").value,clear:+$("clear").value,mode:mode(),
   speed:+$("speed").value,pitch:+$("pitch").value,link:$("link").checked,rev,revlen,tail:rev?Math.round(revlen*SR*2/3):0}};
 let wurl=null,running=null;
 function render(all){
@@ -625,6 +643,11 @@ const failed=e=>{if(!e||!e.cancel)showErr("The conversion failed, probably becau
    Inside the clip, only the clip plays. Anywhere else, the song plays on from the playhead. */
 const outside=()=>S.head<S.a-.001||(S.head>S.b+.01&&S.head<S.dur-.01);
 let token=0;
+/* A rough stand-in for the Flipper's speaker, for listening only. Saved files never include it. */
+function speaker(src){
+  if(src!=="flip"||!$("spk").checked)return [];
+  return [["highpass",400],["lowpass",2500]].map(([type,f])=>{const n=actx.createBiquadFilter();n.type=type;n.frequency.value=f;n.Q.value=-3;return n});
+}
 async function play(){
   showErr("");const my=++token;
   actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume();
@@ -634,7 +657,7 @@ async function play(){
     let data;if(src==="flip")data=(await render(all)).sim;else{const i=Math.round(a*SR);data=all?S.x:S.x.subarray(i,i+count())}
     if(my!==token)return;
     const ab=actx.createBuffer(1,data.length,SR);ab.getChannelData(0).set(data);
-    node=actx.createBufferSource();node.buffer=ab;node.loop=$("loop").checked;node.connect(actx.destination);
+    node=actx.createBufferSource();node.buffer=ab;node.loop=$("loop").checked;let end=node;speaker(src).forEach(f=>(end.connect(f),end=f));end.connect(actx.destination);
     const rate=src==="flip"?opts().speed:1,off=Math.max(0,S.head-a)/rate,len=data.length/SR,me=node;node.start(0,off);
     playInfo={t:actx.currentTime,off,len,rate,a,b};
     node.onended=()=>{if(node===me){stop();S.head=S.a;draw()}};
@@ -645,7 +668,7 @@ function stop(){token++;if(node){pos();const n=node;node=null;n.onended=null;try
 function pos(){if(!node)return;let t=actx.currentTime-playInfo.t+playInfo.off;t=node.loop?t%playInfo.len:Math.min(t,playInfo.len);S.head=Math.min(playInfo.b,playInfo.a+t*playInfo.rate)}
 function tick(){if(!node)return;pos();const w=S.v1-S.v0;if(w<S.dur*.999&&(S.head>S.v1||S.head<S.v0))view(S.head,S.head+w);else draw();requestAnimationFrame(tick)}
 $("play").onclick=()=>node?(stop(),draw()):play();
-$("loop").onchange=()=>{if(node){const h=(pos(),S.head);stop();S.head=h;play()}};
+$("loop").onchange=$("spk").onchange=()=>{if(node){const h=(pos(),S.head);stop();S.head=h;play()}};
 document.addEventListener("keydown",e=>{if(!S.x||sending||e.metaKey||e.ctrlKey||e.altKey||e.target.closest("button,input,select,a"))return;
   if(e.key===" "){e.preventDefault();$("play").click()}else if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();skip(e.key==="ArrowLeft"?-5:5)}});
 
